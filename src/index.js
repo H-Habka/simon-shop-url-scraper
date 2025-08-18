@@ -1,108 +1,22 @@
-import { launchBrowser } from "./helpers/browser.js";
-import { scrapeProduct } from "./helpers/scraper.js";
-import { exportToExcel } from "./helpers/excel.js";
+import { collectProductUrls } from "./URLs_collector.js";
 
-const extraTags = ["women"];
+const TARGET_URL = `https://www.jomashop.com/filters/watches?price=%7B%22from%22%3A200%2C%22to%22%3A10000%7D&department=Watches&item_condition=Condition%3A+New&gender=Womens&sort=price_desc%7CDESC`;
+const MIN_DISCOUNT = 0;
 
-const productUrls = [
-
-];
-const genderFromCollector = "women";
-
-/**
- * Main scraping function
- */
 async function main() {
-  // Launch browser instance
-  const browser = await launchBrowser();
-  const page = await browser.newPage();
-  const allRows = []; // Stores all scraped product data
-
   try {
-    let counter = 0;
-    // Process each product URL
-    for (const url of productUrls) {
-      console.log(`Scraping ${counter + 1}/${productUrls.length} -- ${url}`);
-      counter += 1;
+    console.log("🚀 Starting Jomashop URL collector");
+    const result = await collectProductUrls(TARGET_URL, MIN_DISCOUNT);
 
-      // Scrape product data from page
-      const productData = await scrapeProduct(page, url, genderFromCollector);
-
-      // Only proceed if we got valid data
-      if (
-        productData.title ||
-        productData.sku ||
-        productData.imageSrc.length > 0
-      ) {
-        // Generate tags from product metadata
-        const tags = [
-          ...extraTags,
-          ...(productData.breadcrumbs?.slice(1, -1) || []),
-        ]
-          .filter(Boolean)
-          .join(", ");
-
-        // Create main product row
-        const mainRow = {
-          "Brand Name": productData.brandName,
-          Title: productData.title,
-          Handle: productData.handle,
-          SKU: productData.sku,
-          "Original Price": productData.originalPrice,
-          "Cost per item": productData.costPerItem,
-          "Price after coupon": productData.priceAfterCoupon,
-          "Body (HTML)": productData.bodyHTML,
-          "Image Src": productData.imageSrc[0] || "",
-          Breadcrumbs: productData.breadcrumbs,
-          Gender: productData.gender,
-          Tags: tags,
-          original_prodect_url: url,
-        };
-        allRows.push(mainRow);
-
-        // Create additional rows for extra images
-        for (let i = 1; i < productData.imageSrc.length; i++) {
-          allRows.push({
-            "Brand Name": "",
-            Title: "",
-            Handle: productData.handle,
-            SKU: "",
-            "Original Price": "",
-            "Cost per item": "",
-            "Price after coupon": "",
-            "Body (HTML)": "",
-            "Image Src": productData.imageSrc[i],
-            Breadcrumbs: [],
-            Gender: "",
-            Tags: "", // Empty for image rows
-          });
-        }
-      } else {
-        console.log(`No valid data collected from ${url}`);
-      }
-    }
-
-    // Export data if we collected anything
-    if (allRows.length > 0) {
-      // Generate timestamped filename
-      const now = new Date();
-      const dateString = now.toISOString().split("T")[0];
-      const timeString = now.toTimeString().split(" ")[0].replace(/:/g, "-");
-      const filename = `products_details_output/jomashop_watch_${dateString}_${timeString}.xlsx`;
-
-      // Export to Excel and CSV
-      const { excel, csv } = await exportToExcel(allRows, filename);
-      console.log(`Exported to:\n- Excel: ${excel}\n- CSV: ${csv}`);
-    } else {
-      console.log("No valid data collected - files not created.");
-    }
+    console.log("\n📊 Collection Summary:");
+    console.log(`- Total Products: ${result.summary.totalProducts}`);
+    console.log(`- Category: ${result.summary.brandType}`);
+    console.log(`- Minimum Discount: ${result.summary.minDiscount}%`);
+    console.log("✅ Collection complete");
   } catch (error) {
-    console.error("Fatal error:", error);
-  } finally {
-    // Always close the browser when done
-    await browser.close();
+    console.error("❌ Fatal error:", error);
+    process.exit(1);
   }
 }
 
-// Start the scraping process
-main().catch(console.error);
+main();
