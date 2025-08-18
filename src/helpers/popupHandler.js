@@ -1,13 +1,16 @@
-// This function handles all types of popups (main popup + cookie notice)
+// This function handles all types of popups for ShopSimon
 export async function handleAllPopups(page) {
   try {
-    // Handle main popup
+    // Handle email signup popup
     try {
-      await page.waitForSelector('#ltkpopup-wrapper', { timeout: 5000 });
+      await page.waitForSelector('[data-testid="email-signup-modal"], .modal, .popup', { timeout: 5000 });
       const closeButtons = [
-        '.ltkpopup-close-button button.ltkpopup-close',
-        '.ltkpopup-no-thanks button',
-        'button.ltkpopup-close'
+        '[data-testid="email-signup-modal"] button[aria-label="Close"]',
+        '.modal .close',
+        '.popup .close',
+        'button[aria-label="Close"]',
+        '.modal button',
+        '.popup button'
       ];
 
       for (const selector of closeButtons) {
@@ -26,11 +29,13 @@ export async function handleAllPopups(page) {
 
     // Handle cookie notice
     try {
-      await page.waitForSelector('.cookie-bar', { timeout: 5000 });
+      await page.waitForSelector('.cookie-notice, .cookie-banner, [data-testid="cookie-banner"]', { timeout: 5000 });
       const cookieCloseSelectors = [
-        '.cookie-bar-button.cookie-cross',
-        '.cookie-bar button',
-        '.cookie-bar .close'
+        '.cookie-notice button',
+        '.cookie-banner button',
+        '[data-testid="cookie-banner"] button',
+        'button[data-testid="accept-cookies"]',
+        'button[data-testid="decline-cookies"]'
       ];
 
       for (const selector of cookieCloseSelectors) {
@@ -45,6 +50,32 @@ export async function handleAllPopups(page) {
       }
     } catch (error) {
       // Cookie notice not found - continue silently
+    }
+
+    // Handle any overlay or backdrop
+    try {
+      const overlaySelectors = [
+        '.overlay',
+        '.backdrop',
+        '.modal-backdrop',
+        '[data-testid="overlay"]'
+      ];
+
+      for (const selector of overlaySelectors) {
+        try {
+          const overlay = await page.$(selector);
+          if (overlay) {
+            await overlay.click();
+            console.log(`✅ Clicked overlay: ${selector}`);
+            await page.waitForTimeout(500);
+            break;
+          }
+        } catch (err) {
+          continue;
+        }
+      }
+    } catch (error) {
+      // No overlay found - continue silently
     }
   } catch (error) {
     console.log('ℹ️ Error handling popups:', error.message);

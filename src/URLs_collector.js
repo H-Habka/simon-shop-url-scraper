@@ -1,70 +1,153 @@
 import fs from "fs";
 import path from "path";
 import { launchBrowser } from "./helpers/browser.js";
-import { handleAllPopups } from "./helpers/popupHandler.js"; // Updated import name
+import { handleAllPopups } from "./helpers/popupHandler.js";
+import { BRAND_BLACKLIST, SCRAPING_CONFIG } from "./config.js";
 
-export async function collectProductUrls(categoryUrl, minDiscount = 40) {
+export async function collectProductUrls(
+  categoryUrl,
+  minSavings = SCRAPING_CONFIG.minSavings,
+  startPage = SCRAPING_CONFIG.startPage,
+  maxPages = SCRAPING_CONFIG.maxPages
+) {
   const browser = await launchBrowser();
   const context = await browser.newContext({
     userAgent:
-      "Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.0 Mobile/15E148 Safari/604.1",
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
   });
 
   const page = await context.newPage();
-  const domain = "https://www.jomashop.com";
-  let allUrls = [];
-  let visited = new Set();
-  let currentUrl = categoryUrl;
-  let pageNumber = 1;
+  const domain = "https://shop.simon.com";
+  let allProducts = [];
+  let pageNumber = startPage;
+  let currentUrl = incrementPageInUrl(categoryUrl, startPage);
+
+  // Create static filename with launch date-time and start page
+  const launchDateTime = new Date()
+    .toISOString()
+    .replace(/[:.]/g, "-")
+    .split(".")[0]; // YYYY-MM-DDTHH-MM-SS format
+  const filename = `scrapper_progress_${launchDateTime}_start${startPage}.json`;
+  const filepath = path.join("URL_scraper_output", filename);
+
+  // Create output directory if it doesn't exist
+  if (!fs.existsSync("URL_scraper_output")) {
+    fs.mkdirSync("URL_scraper_output", { recursive: true });
+  }
 
   try {
-    while (currentUrl && !visited.has(currentUrl)) {
-      visited.add(currentUrl);
+    console.log(
+      `🚀 Starting scraper from page ${startPage} with max ${maxPages} pages`
+    );
 
+    while (true) {
       console.log(`➡️ Scraping page ${pageNumber}`);
+
       await page.goto(currentUrl, {
         waitUntil: "domcontentloaded",
-        timeout: 12000,
+        timeout: SCRAPING_CONFIG.pageLoadTimeout,
       });
+
       await waitForProductList(page);
 
-      const newUrls = await extractProductUrls(page, domain, minDiscount);
-      console.log(`  + Found ${newUrls.length} products on this page`);
-      allUrls.push(...newUrls);
+      const pageProducts = await extractProductUrls(page, domain, minSavings);
+      console.log(
+        `  + Found ${pageProducts.length} products on page ${pageNumber}`
+      );
+      console.log(
+        `  + Accepted: ${
+          pageProducts.filter((p) => p.status === "accepted").length
+        }`
+      );
+      console.log(
+        `  + Rejected: ${
+          pageProducts.filter((p) => p.status === "rejected").length
+        }`
+      );
+      allProducts.push(...pageProducts);
 
       await handleAllPopups(page);
 
-      // Get next page link dynamically from pagination
-      const nextUrl = await page.evaluate((domain) => {
-        // Find pagination "next" button (adjust selector if needed)
-        const nextBtn = document.querySelector(
-          "ul.pagination li.pagination-next a.page-link[href]"
-        );
-        if (nextBtn) {
-          const href = nextBtn.getAttribute("href");
-          return href.startsWith("http") ? href : domain + href;
-        }
-        return null;
-      }, domain);
+      // Save progress after each page
+      await saveProgress(
+        allProducts,
+        categoryUrl,
+        minSavings,
+        pageNumber,
+        filepath,
+        startPage
+      );
 
-      if (nextUrl && !visited.has(nextUrl)) {
-        currentUrl = nextUrl;
-        pageNumber++;
-      } else {
-        break; // No more pages
+      // Check if we've reached the maximum pages limit (prioritize this over no products)
+      if (maxPages > 0 && pageNumber >= startPage + maxPages - 1) {
+        console.log(
+          `  + Reached maximum pages limit (${maxPages} pages), stopping at page ${pageNumber}`
+        );
+        break;
+      }
+
+      // Check if there are products on this page
+      if (pageProducts.length === 0) {
+        console.log(`  + No products found on page ${pageNumber}, stopping`);
+        break;
+      }
+
+      // Increment page number and construct next URL
+      pageNumber++;
+      const nextUrl = incrementPageInUrl(categoryUrl, pageNumber);
+
+      if (!nextUrl) {
+        console.log("  + Could not construct next page URL, stopping");
+        break;
+      }
+
+      currentUrl = nextUrl;
+      console.log(`  + Next page URL: ${currentUrl}`);
+
+      // Wait a bit before next page
+      await page.waitForTimeout(2000);
+    }
+
+    // Remove duplicates based on URL
+    const uniqueProducts = [];
+    const seenUrls = new Set();
+
+    for (const product of allProducts) {
+      if (!seenUrls.has(product.url)) {
+        seenUrls.add(product.url);
+        uniqueProducts.push(product);
       }
     }
 
-    // Remove duplicates
-    const urlArray = Array.from(new Set(allUrls));
+    console.log(
+      `  📝 Final page number: ${pageNumber}, Start page: ${startPage}`
+    );
+
     const output = formatOutput({
-      urlArray,
+      products: uniqueProducts,
       categoryUrl,
-      minDiscount,
+      minSavings,
+      currentPage: pageNumber, // Use the actual last page number
+      startPage,
       arraySize: 300,
     });
-    const filename = saveResults(output);
-    console.log(`✅ Saved ${urlArray.length} product URLs to ${filename}`);
+
+    // Save final results with static filename
+    fs.writeFileSync(filepath, JSON.stringify(output, null, 2));
+
+    const acceptedCount = uniqueProducts.filter(
+      (p) => p.status === "accepted"
+    ).length;
+    const rejectedCount = uniqueProducts.filter(
+      (p) => p.status === "rejected"
+    ).length;
+
+    console.log(
+      `✅ Saved ${uniqueProducts.length} total products to ${filename}`
+    );
+    console.log(
+      `📊 Summary: ${acceptedCount} accepted, ${rejectedCount} rejected`
+    );
 
     return output;
   } catch (error) {
@@ -76,46 +159,62 @@ export async function collectProductUrls(categoryUrl, minDiscount = 40) {
   }
 }
 
+function incrementPageInUrl(url, pageNumber) {
+  try {
+    const urlObj = new URL(url);
+
+    // Check if page parameter already exists
+    if (urlObj.searchParams.has("page")) {
+      // Update existing page parameter
+      urlObj.searchParams.set("page", pageNumber.toString());
+    } else {
+      // Add page parameter
+      urlObj.searchParams.append("page", pageNumber.toString());
+    }
+
+    return urlObj.toString();
+  } catch (error) {
+    console.log("  + Error constructing next page URL:", error.message);
+    return null;
+  }
+}
+
 async function waitForProductList(page) {
   try {
-    // Scroll to the bottom in 4 steps
-    for (let i = 1; i <= 20; i++) {
+    // Wait for the main search container to load
+    await page.waitForSelector("#SearchMain", { timeout: 10000 });
+
+    // Scroll to the bottom in steps to load all products
+    for (let i = 1; i <= 15; i++) {
       await page.evaluate((progress) => {
-        // Scroll to a percentage of the page height
         window.scrollTo({
-          top: document.body.scrollHeight * (progress / 20),
+          top: document.body.scrollHeight * (progress / 15),
           behavior: "smooth",
         });
       }, i);
 
-      // Wait a bit after each scroll to allow content to load
-      await page.waitForTimeout(500); // Adjust the delay as needed (e.g., 500-1500 ms)
+      await page.waitForTimeout(SCRAPING_CONFIG.scrollDelay);
     }
 
-    // After scrolling, wait for products to finish loading (same as before)
+    // Wait for products to finish loading
     await page.waitForFunction(
-      () => {
-        const products = document.querySelectorAll(
-          "ul.productsList li.productItem, ul.ProductListingResults__productList li.ProductListingResults__productCard"
-        );
+      (minProductsPerPage) => {
+        const products = document.querySelectorAll("#SearchMain .product-item");
         const count = products.length;
 
-        const nextBtn = document.querySelector(
-          "ul.pagination li.pagination-next a.page-link[href]"
-        );
-
-        // If there is a next page, finish as soon as 60 products are loaded
-        if (nextBtn) {
-          return count >= 60;
+        // Wait for minimum number of products or timeout
+        if (count >= minProductsPerPage) {
+          return true;
         }
 
-        // If there is NO next page, only finish after 5 seconds (from startTime)
-        if (!window._noNextPageTime) {
-          window._noNextPageTime = Date.now();
+        // If we don't have enough products, wait a bit longer
+        if (!window._noProductsTime) {
+          window._noProductsTime = Date.now();
         }
-        return Date.now() - window._noNextPageTime > 5000;
+        return Date.now() - window._noProductsTime > 3000;
       },
-      { timeout: 20000 } // adjust as needed
+      SCRAPING_CONFIG.minProductsPerPage,
+      { timeout: SCRAPING_CONFIG.productLoadTimeout }
     );
   } catch (error) {
     console.error("Timed out waiting for product list to load");
@@ -123,74 +222,199 @@ async function waitForProductList(page) {
   }
 }
 
-async function extractProductUrls(page, domain, minDiscount) {
+async function extractProductUrls(page, domain, minSavings) {
   return await page.evaluate(
-    ({ domain, minDiscount }) => {
+    ({ domain, minSavings, BRAND_BLACKLIST }) => {
       const products = Array.from(
-        document.querySelectorAll(
-          "ul.productsList li.productItem, ul.ProductListingResults__productList li.ProductListingResults__productCard"
-        )
+        document.querySelectorAll("#SearchMain .product-item")
       );
 
-      return products
-        .map((product) => {
-          const discountEl = product.querySelector(
-            ".tag-item.discount-label, .ProductCard__discount"
-          );
-          if (!discountEl && minDiscount) return null;
+      return products.map((product) => {
+        // Extract basic product info
+        const link = product.querySelector("a");
+        const href = link ? link.getAttribute("href") : null;
+        const url = href ? `${domain}${href}` : null;
 
-          const discountMatch = discountEl?.textContent.trim().match(/(\d+)%/);
-          if (
-            minDiscount &&
-            (!discountMatch || parseInt(discountMatch[1]) < minDiscount)
-          )
-            return null;
+        if (!url) {
+          return {
+            url: null,
+            status: "rejected",
+            reason: "No product URL found",
+            brand: null,
+            savings: null,
+            price: null,
+          };
+        }
 
-          const link = product.querySelector(
-            "a.productName-link, a.ProductCard__link"
+        // Extract brand name
+        const brandElement = product.querySelector(".brandName");
+        const brandName = brandElement ? brandElement.textContent.trim() : null;
+
+        // Extract price information
+        const priceContainer = product.querySelector(".grid-product__price");
+        let currentPrice = null;
+        let originalPrice = null;
+        let savingsPercentage = null;
+
+        if (priceContainer) {
+          const currentPriceEl = priceContainer.querySelector("b");
+          const originalPriceEl = priceContainer.querySelector(
+            ".grid-product__price--original"
           );
-          return link ? `${domain}${link.getAttribute("href")}` : null;
-        })
-        .filter((url) => url !== null);
+          const savingsElement = priceContainer.querySelector(
+            ".grid-product__price--savings"
+          );
+
+          currentPrice = currentPriceEl
+            ? currentPriceEl.textContent.trim()
+            : null;
+          originalPrice = originalPriceEl
+            ? originalPriceEl.textContent.trim()
+            : null;
+
+          if (savingsElement) {
+            const savingsMatch = savingsElement.textContent
+              .trim()
+              .match(/(\d+)%/);
+            savingsPercentage = savingsMatch ? parseInt(savingsMatch[1]) : null;
+          }
+        }
+
+        // Check rejection criteria
+        const rejectionReasons = [];
+
+        // Check brand blacklist
+        if (brandName && BRAND_BLACKLIST.includes(brandName)) {
+          rejectionReasons.push(`Brand "${brandName}" is blacklisted`);
+        }
+
+        // Check savings percentage
+        if (savingsPercentage === null) {
+          rejectionReasons.push("No savings information available");
+        } else if (savingsPercentage < minSavings) {
+          rejectionReasons.push(
+            `Savings ${savingsPercentage}% is below minimum ${minSavings}%`
+          );
+        }
+
+        // Determine status
+        const status = rejectionReasons.length > 0 ? "rejected" : "accepted";
+        const reason =
+          rejectionReasons.length > 0
+            ? rejectionReasons.join("; ")
+            : "Meets all criteria";
+
+        return {
+          url,
+          status,
+          reason,
+          brand: brandName,
+          savings: savingsPercentage,
+          currentPrice,
+          originalPrice,
+        };
+      });
     },
-    { domain, minDiscount }
+    { domain, minSavings, BRAND_BLACKLIST }
   );
 }
-function formatOutput({ urlArray, categoryUrl, minDiscount, arraySize = 10 }) {
-  const chunked = {};
-  for (let i = 0; i < urlArray.length; i += arraySize) {
-    chunked[`array${Math.floor(i / arraySize) + 1}`] = urlArray.slice(
-      i,
-      i + arraySize
+
+async function saveProgress(
+  allProducts,
+  categoryUrl,
+  minSavings,
+  currentPage,
+  filepath,
+  startPage
+) {
+  try {
+    // Remove duplicates based on URL
+    const uniqueProducts = [];
+    const seenUrls = new Set();
+
+    for (const product of allProducts) {
+      if (!seenUrls.has(product.url)) {
+        seenUrls.add(product.url);
+        uniqueProducts.push(product);
+      }
+    }
+
+    const output = formatOutput({
+      products: uniqueProducts,
+      categoryUrl,
+      minSavings,
+      currentPage,
+      startPage,
+      arraySize: 300,
+    });
+
+    fs.writeFileSync(filepath, JSON.stringify(output, null, 2));
+    console.log(
+      `  💾 Progress saved: ${uniqueProducts.length} products from page ${startPage} to ${currentPage}`
     );
+  } catch (error) {
+    console.log("  ⚠️ Error saving progress:", error.message);
   }
+}
+
+function formatOutput({
+  products,
+  categoryUrl,
+  minSavings,
+  currentPage,
+  startPage,
+  arraySize = 10,
+}) {
+  const acceptedProducts = products.filter((p) => p.status === "accepted");
+  const rejectedProducts = products.filter((p) => p.status === "rejected");
+
+  // Chunk accepted products
+  const acceptedChunked = {};
+  for (let i = 0; i < acceptedProducts.length; i += arraySize) {
+    acceptedChunked[`array${Math.floor(i / arraySize) + 1}`] =
+      acceptedProducts.slice(i, i + arraySize);
+  }
+
+  // Chunk rejected products
+  // const rejectedChunked = {};
+  // for (let i = 0; i < rejectedProducts.length; i += arraySize) {
+  //   rejectedChunked[`array${Math.floor(i / arraySize) + 1}`] =
+  //     rejectedProducts.slice(i, i + arraySize);
+  // }
 
   const brandType = new URL(categoryUrl).pathname
     .replace(/\//g, "")
     .replace(/-/g, " ");
 
   return {
-    urls: chunked,
-    summary: {
-      totalProducts: urlArray.length,
+    accepted: {
+      urls: acceptedChunked,
+      summary: {
+        totalProducts: acceptedProducts.length,
+        brandType,
+        minSavings,
+        pageRange: `Page ${startPage} to ${currentPage}`,
+        collectedAt: new Date().toISOString(),
+      },
+    },
+    // rejected: {
+    //   products: rejectedChunked,
+    //   summary: {
+    //     totalProducts: rejectedProducts.length,
+    //     brandType,
+    //     minSavings,
+    //     pageRange: `Page ${startPage} to ${currentPage}`,
+    //     collectedAt: new Date().toISOString(),
+    //   },
+    // },
+    overall: {
+      totalProducts: products.length,
+      acceptedCount: acceptedProducts.length,
+      rejectedCount: rejectedProducts.length,
       brandType,
-      minDiscount,
+      minSavings,
+      pageRange: `Page ${startPage} to ${currentPage}`,
       collectedAt: new Date().toISOString(),
     },
   };
-}
-
-function saveResults(output) {
-  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-  if (!fs.existsSync("URL_scraper_output")) {
-    fs.mkdirSync("URL_scraper_output", { recursive: true });
-  }
-  const filename = path.join(
-    "URL_scraper_output",
-    `jomashop_urls_${timestamp}.json`
-  );
-
-  fs.writeFileSync(filename, JSON.stringify(output, null, 2));
-
-  return filename;
 }
