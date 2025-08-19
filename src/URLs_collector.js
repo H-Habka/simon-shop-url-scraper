@@ -8,7 +8,9 @@ export async function collectProductUrls(
   categoryUrl,
   minSavings = SCRAPING_CONFIG.minSavings,
   startPage = SCRAPING_CONFIG.startPage,
-  maxPages = SCRAPING_CONFIG.maxPages
+  maxPages = SCRAPING_CONFIG.maxPages,
+  tags = "",
+  runPath = null
 ) {
   const browser = await launchBrowser();
   const context = await browser.newContext({
@@ -28,10 +30,12 @@ export async function collectProductUrls(
     .replace(/[:.]/g, "-")
     .split(".")[0]; // YYYY-MM-DDTHH-MM-SS format
   const filename = `scrapper_progress_${launchDateTime}_start${startPage}.json`;
-  const filepath = path.join("URL_scraper_output", filename);
+  
+  // If runPath is provided, save only in the run folder, otherwise save in main output
+  const filepath = runPath ? path.join(runPath, filename) : path.join("URL_scraper_output", filename);
 
-  // Create output directory if it doesn't exist
-  if (!fs.existsSync("URL_scraper_output")) {
+  // Create output directory if it doesn't exist (only if not using runPath)
+  if (!runPath && !fs.existsSync("URL_scraper_output")) {
     fs.mkdirSync("URL_scraper_output", { recursive: true });
   }
 
@@ -50,7 +54,7 @@ export async function collectProductUrls(
 
       await waitForProductList(page);
 
-      const pageProducts = await extractProductUrls(page, domain, minSavings);
+      const pageProducts = await extractProductUrls(page, domain, minSavings, tags);
       console.log(
         `  + Found ${pageProducts.length} products on page ${pageNumber}`
       );
@@ -75,7 +79,9 @@ export async function collectProductUrls(
         minSavings,
         pageNumber,
         filepath,
-        startPage
+        startPage,
+        tags,
+        runPath
       );
 
       // Check if we've reached the maximum pages limit (prioritize this over no products)
@@ -129,6 +135,7 @@ export async function collectProductUrls(
       minSavings,
       currentPage: pageNumber, // Use the actual last page number
       startPage,
+      tags,
       arraySize: 300,
     });
 
@@ -222,9 +229,9 @@ async function waitForProductList(page) {
   }
 }
 
-async function extractProductUrls(page, domain, minSavings) {
+async function extractProductUrls(page, domain, minSavings, tags = "") {
   return await page.evaluate(
-    ({ domain, minSavings, BRAND_BLACKLIST }) => {
+    ({ domain, minSavings, BRAND_BLACKLIST, tags }) => {
       const products = Array.from(
         document.querySelectorAll("#SearchMain .product-item")
       );
@@ -304,18 +311,19 @@ async function extractProductUrls(page, domain, minSavings) {
             ? rejectionReasons.join("; ")
             : "Meets all criteria";
 
-        return {
-          url,
-          status,
-          reason,
-          brand: brandName,
-          savings: savingsPercentage,
-          currentPrice,
-          originalPrice,
-        };
+                  return {
+            url,
+            status,
+            reason,
+            brand: brandName,
+            savings: savingsPercentage,
+            currentPrice,
+            originalPrice,
+            tags: tags,
+          };
       });
     },
-    { domain, minSavings, BRAND_BLACKLIST }
+    { domain, minSavings, BRAND_BLACKLIST, tags }
   );
 }
 
@@ -325,7 +333,9 @@ async function saveProgress(
   minSavings,
   currentPage,
   filepath,
-  startPage
+  startPage,
+  tags = "",
+  runPath = null
 ) {
   try {
     // Remove duplicates based on URL
@@ -339,18 +349,22 @@ async function saveProgress(
       }
     }
 
+    // Calculate accepted products count
+    const acceptedProducts = uniqueProducts.filter((p) => p.status === "accepted");
+
     const output = formatOutput({
       products: uniqueProducts,
       categoryUrl,
       minSavings,
       currentPage,
       startPage,
+      tags,
       arraySize: 300,
     });
 
     fs.writeFileSync(filepath, JSON.stringify(output, null, 2));
     console.log(
-      `  💾 Progress saved: ${uniqueProducts.length} products from page ${startPage} to ${currentPage}`
+      `  💾 Progress saved: ${acceptedProducts.length} accepted products from page ${startPage} to ${currentPage}`
     );
   } catch (error) {
     console.log("  ⚠️ Error saving progress:", error.message);
@@ -363,6 +377,7 @@ function formatOutput({
   minSavings,
   currentPage,
   startPage,
+  tags = "",
   arraySize = 10,
 }) {
   const acceptedProducts = products.filter((p) => p.status === "accepted");
@@ -389,13 +404,14 @@ function formatOutput({
   return {
     accepted: {
       urls: acceptedChunked,
-      summary: {
-        totalProducts: acceptedProducts.length,
-        brandType,
-        minSavings,
-        pageRange: `Page ${startPage} to ${currentPage}`,
-        collectedAt: new Date().toISOString(),
-      },
+              summary: {
+          totalProducts: acceptedProducts.length,
+          brandType,
+          minSavings,
+          pageRange: `Page ${startPage} to ${currentPage}`,
+          tags: tags,
+          collectedAt: new Date().toISOString(),
+        },
     },
     // rejected: {
     //   products: rejectedChunked,
@@ -414,6 +430,7 @@ function formatOutput({
       brandType,
       minSavings,
       pageRange: `Page ${startPage} to ${currentPage}`,
+      tags: tags,
       collectedAt: new Date().toISOString(),
     },
   };

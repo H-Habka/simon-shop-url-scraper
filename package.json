@@ -1,11 +1,14 @@
 {
-  "name": "jomashop_scraper",
+  "name": "simon_scraper",
   "version": "1.0.0",
   "type": "module",
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "category": "node src/index-category.js",
+    "combine": "node src/combineProducts.js",
+    "simulate": "node src/categorySimulator.js"
   },
   "keywords": [],
   "author": "",
